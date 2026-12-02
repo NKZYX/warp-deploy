@@ -43,9 +43,40 @@ validate_ipv4() {
   }' <<<"$ip"
 }
 
-validate_ipv6() {
-  local ip="$1"
-  [[ "$ip" == *:* && "$ip" =~ ^[0-9A-Fa-f:]+$ ]]
+parse_address_list() {
+  local raw="$1" family="$2"
+  python3 - "$raw" "$family" <<'PYADDR'
+import ipaddress, json, sys
+raw, family = sys.argv[1], int(sys.argv[2])
+items = raw.split(',')
+if not raw.strip() or any(not item.strip() for item in items):
+    raise SystemExit('地址清单不能为空，且不能包含连续逗号或首尾逗号')
+result = []
+seen = set()
+for item in items:
+    try:
+        addr = ipaddress.ip_address(item.strip())
+    except ValueError:
+        raise SystemExit(f'无效 IP 地址：{item.strip()}')
+    if addr.version != family:
+        raise SystemExit(f'地址族不匹配：{item.strip()}')
+    normalized = str(addr)
+    if normalized in seen:
+        raise SystemExit(f'地址重复：{normalized}')
+    seen.add(normalized)
+    result.append(normalized)
+print(json.dumps(result, separators=(',', ':')))
+PYADDR
+}
+
+prompt_address_lists() {
+  local raw4 raw6
+  printf '\n请输入完整的 IPv4 Endpoint 地址清单（英文逗号 , 分隔，不带掩码）：\n'
+  IFS= read -r -p 'IPv4: ' raw4 || die '未读取到 IPv4 地址清单'
+  printf '\n请输入完整的 IPv6 Endpoint 地址清单（英文逗号 , 分隔，不带掩码）：\n'
+  IFS= read -r -p 'IPv6: ' raw6 || die '未读取到 IPv6 地址清单'
+  ipv4_json="$(parse_address_list "$raw4" 4)" || die 'IPv4 地址清单校验失败'
+  ipv6_json="$(parse_address_list "$raw6" 6)" || die 'IPv6 地址清单校验失败'
 }
 
 download_warp_reg() {
@@ -234,22 +265,20 @@ main() {
   [[ -x "$SB" ]] || die "未找到 sing-box：${SB}。请先完成 mack-a 基础安装"
   [[ -d "$FRAG_DIR" ]] || die "未找到 sing-box 配置片段目录：${FRAG_DIR}"
   [[ -f "${CONF_DIR}/config.json" ]] || die "未找到正式配置，请先完成 mack-a 安装"
+  need python3
 
+  prompt_address_lists
   register_if_needed
 
-  local private_key public_key reserved_raw reserved_json v4 v6
+  local private_key public_key reserved_raw reserved_json
   private_key="$(field private_key)"
   public_key="$(field public_key)"
   reserved_raw="$(field reserved)"
-  v4="$(field v4)"
-  v6="$(field v6)"
 
-  [[ -n "$private_key" && -n "$public_key" && -n "$reserved_raw" && -n "$v4" && -n "$v6" ]] ||
-    die "WARP 注册文件缺少必要字段（private_key/public_key/reserved/v4/v6）"
+  [[ -n "$private_key" && -n "$public_key" && -n "$reserved_raw" ]] ||
+    die "WARP 注册文件缺少必要字段（private_key/public_key/reserved）"
   [[ "$private_key" =~ ^[A-Za-z0-9+/]{42,44}=?=?$ ]] || die "private_key 格式异常"
   [[ "$public_key" == "$PEER_PUBLIC_KEY" ]] || die "注册文件中的 public_key 与预期 Cloudflare WARP Peer 不一致"
-  validate_ipv4 "$v4" || die "注册文件中的 IPv4 地址格式异常"
-  validate_ipv6 "$v6" || die "注册文件中的 IPv6 地址格式异常"
   reserved_json="$(jq -cn --arg raw "$reserved_raw" '$raw | fromjson' 2>/dev/null)" ||
     die "reserved 字段不是有效 JSON"
   jq -e 'type == "array" and length == 3 and all(.[]; type == "number" and . >= 0 and . <= 255)' \
@@ -276,8 +305,8 @@ main() {
   done < <(find "$FRAG_DIR" -maxdepth 1 -type f -name '*.json' -print0)
 
   jq -n \
-    --arg v4 "${v4}/32" \
-    --arg v6 "${v6}/128" \
+    --argjson ipv4 "$ipv4_json" \
+    --argjson ipv6 "$ipv6_json" \
     --arg private_key "$private_key" \
     --arg public_key "$public_key" \
     --arg peer "$PEER_ADDRESS" \
@@ -288,7 +317,7 @@ main() {
       endpoints: [{
         type: "wireguard",
         tag: $tag,
-        address: [$v4, $v6],
+        address: ([$ipv4[] | . + "/32"] + [$ipv6[] | . + "/128"]),
         private_key: $private_key,
         peers: [{
           address: $peer,
@@ -318,7 +347,7 @@ main() {
 
   log "候选配置验证通过，开始应用"
   atomic_apply "$work"
-  log "完成。Endpoint：${ENDPOINT_TAG}；分流规则：19 + 54 条"
+  log "完成。Endpoint：${ENDPOINT_TAG}；IPv4 地址数：$(jq 'length' <<<"$ipv4_json")；IPv6 地址数：$(jq 'length' <<<"$ipv6_json")；分流规则：19 + 54 条"
 }
 
 main "$@"
