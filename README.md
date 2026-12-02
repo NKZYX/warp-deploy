@@ -1,68 +1,49 @@
 # WARP dual-stack deployment for mack-a/v2ray-agent
 
-This repository contains two scripts for a VPS where mack-a/v2ray-agent has
-already installed sing-box.
+适用于已经完成 mack-a/v2ray-agent 基础安装、并已部署 sing-box 的 VPS。
 
-## Files
+## 脚本
 
-- `install.sh`: registers WARP once if no local registration file exists, then
-  installs one dual-stack WireGuard endpoint and the two domain-routing rules.
-- `update.sh`: updates only the IPv4/IPv6 tunnel addresses. It never invokes
-  `warp-reg` and never changes the WireGuard private key, peer key, peer address,
-  reserved bytes, or routing rules.
+- `install.sh`：首次部署双栈 WARP WireGuard Endpoint。若本地没有 WARP 注册文件，会调用 `warp-reg` 注册；若已有则复用其身份凭据。
+- `update.sh`：更新现有 Endpoint 的 IPv4/IPv6 地址清单，不重新注册 WARP，不改变私钥、Peer、Reserved 或现有路由规则。
 
-## Install
+## 安装
 
-Run the upstream mack-a installer first and finish setting up sing-box. Then:
+先完成 mack-a 官方脚本的基础安装，再执行：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/OWNER/REPO/main/install.sh -o /root/warp-install.sh
+curl -fsSL https://raw.githubusercontent.com/NKZYX/warp-deploy/main/install.sh -o /root/warp-install.sh
 chmod 700 /root/warp-install.sh
 bash /root/warp-install.sh
 ```
 
-Replace `OWNER/REPO` with the actual GitHub repository path.
+脚本会依次提示输入完整 IPv4、IPv6 地址清单。每组均为一行，使用英文逗号 `,` 分隔，不带 `/32` 或 `/128`。例如：
 
-The script supports `x86_64/amd64` (`main-linux-amd64`) and
-`aarch64/arm64` (`main-linux-arm64`). It uses the `badafans/warp-reg` v1.0
-release asset, matching the mack-a installer mapping.
-
-## Update addresses
-
-By default, `update.sh` reads `v4` and `v6` from
-`/etc/v2ray-agent/warp/config` and synchronizes the endpoint fragment:
-
-```bash
-bash update.sh
+```text
+IPv4: 162.159.192.1,162.159.193.1
+IPv6: 2606:4700:110:xxxx::1,2606:4700:110:xxxx::2
 ```
 
-To supply changed addresses explicitly:
+以上仅为格式示例，请输入你实际要配置的地址。脚本会校验地址族、格式和重复项，并分别自动添加 `/32`、`/128`。
+
+## 更新地址清单
 
 ```bash
-bash update.sh --ipv4 172.16.0.2 --ipv6 2606:4700:....
+curl -fsSL https://raw.githubusercontent.com/NKZYX/warp-deploy/main/update.sh -o /root/warp-update.sh
+chmod 700 /root/warp-update.sh
+bash /root/warp-update.sh
 ```
 
-Explicit address values update the sing-box endpoint only; they do not rewrite
-the registration file. A later no-argument run will therefore use the addresses
-in that registration file again.
+更新时同样要求输入完整 IPv4 和 IPv6 清单。**每次更新均全量覆盖旧清单，不追加、不保留未再次输入的旧地址。**
 
-## Safety and operational notes
+## 注意事项
 
-- Run as `root`.
-- Do not commit `/etc/v2ray-agent/warp/config`, generated sing-box config,
-  private keys, UUIDs, passwords, certificates, or any other VPS secrets.
-- `install.sh` reuses an existing WARP registration file; it does not
-  automatically register a replacement identity.
-- Both scripts build a candidate merged config and run `sing-box check` before
-  replacing the active config. They keep a timestamped backup and attempt
-  rollback if the service restart fails.
-- The scripts manage only their three `warp_*` fragments and the four legacy
-  `wireguard_endpoints_IPv4/IPv6` fragments. Unrelated mack-a fragments are
-  retained.
-- The routing regex arrays are copied from the existing mack-a WARP route
-  fragments when their expected lengths (19 and 54) are present. On a clean
-  installation, the built-in lists are used.
-- The Cloudflare peer endpoint is pinned to `162.159.192.1:2408`, matching the
-  existing configuration discussed during setup.
-- Review scripts before running them on a production VPS. The `warp-reg`
-  executable is downloaded from a third-party GitHub release.
+- 两个脚本均要求 root；需要 `jq`、`python3`、`systemctl` 和 mack-a 安装的 sing-box。
+- 地址输入为空、包含空项、格式错误、地址族错误或重复地址时，脚本会终止，不修改现有配置。
+- WARP 私钥、公钥及 Reserved 从本机 `/etc/v2ray-agent/warp/config` 读取；该文件不得上传至公开仓库。
+- 不要提交 VPS 的 sing-box 配置、UUID、密码、私钥、证书或其他凭据。
+- `install.sh` 会复用已有 WARP 注册身份，不会因重新运行而自动注册新身份。
+- 安装时会保留配置目录中的其他 JSON 片段原样不动；用户现有的路由规则由用户自行维护。
+- 两个脚本均先生成候选配置并执行 `sing-box check`，通过后才应用；服务重启失败时会尝试回滚。
+- 脚本只负责创建或更新 `warp_dualstack.json` 这个 WARP Endpoint 片段。不会内置、读取、创建、覆盖或删除任何域名分流规则，也不会读取旧的 IPv4/IPv6 route 片段。
+- Cloudflare WARP Peer Endpoint 固定为 `162.159.192.1:2408`。

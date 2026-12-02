@@ -12,8 +12,6 @@ readonly SB="${BASE}/sing-box/sing-box"
 readonly REG_FILE="${WARP_DIR}/config"
 readonly REG_BIN="${WARP_DIR}/warp-reg"
 readonly ENDPOINT_FILE="warp_dualstack.json"
-readonly ROUTE_FILE="warp_dualstack_route.json"
-readonly GOOGLE_ROUTE_FILE="warp_google_route.json"
 readonly ENDPOINT_TAG="warp_dualstack"
 readonly PEER_ADDRESS="162.159.192.1"
 readonly PEER_PORT="2408"
@@ -126,100 +124,6 @@ register_if_needed() {
   mv -f "$tmp" "$REG_FILE"
 }
 
-# Defaults are used on a clean VPS. If legacy mack-a route fragments exist,
-# their arrays are read and preserved verbatim instead.
-default_app_regex='[
-".*anthropic\\.com.*",
-".*bytedance\\.com.*",
-".*bytegecko\\.com.*",
-".*byteoversea\\.com.*",
-".*chatgpt\\.com.*",
-".*claude\\.ai.*",
-".*github\\.com.*",
-".*githubusercontent\\.com.*",
-".*ibytedt\\.com.*",
-".*mail\\.traeai\\.us.*",
-".*openai\\.com.*",
-".*pstatp\\.com.*",
-".*sentry\\.io.*",
-".*snssdk\\.com.*",
-".*tiktokcdn\\.com.*",
-".*trae\\.ai.*",
-".*traeai\\.us.*",
-".*visualstudio\\.com.*",
-".*x\\.com.*"
-]'
-default_google_regex='[
-".*accounts\\.google\\.com.*",
-".*ai\\.google\\.dev.*",
-".*aistudio\\.google\\.com.*",
-".*alkalicontent-pa\\.clients6\\.google\\.com.*",
-".*alkalimakersuite-pa\\.clients6\\.google\\.com.*",
-".*android\\.clients\\.google\\.com.*",
-".*android\\.com.*",
-".*apis\\.google\\.com.*",
-".*app-measurement\\.com.*",
-".*assistant-pa\\.googleapis\\.com.*",
-".*bard\\.google\\.com.*",
-".*chat\\.google\\.com.*",
-".*chat-pa\\.googleapis\\.com.*",
-".*clients1\\.google\\.com.*",
-".*clients2\\.google\\.com.*",
-".*clients3\\.google\\.com.*",
-".*clients4\\.google\\.com.*",
-".*clients6\\.google\\.com.*",
-".*cloud\\.google\\.com.*",
-".*connectivitycheck\\.gstatic\\.com.*",
-".*content-adpc\\.googleapis\\.com.*",
-".*doubleclick\\.net.*",
-".*g\\.co.*",
-".*gemini\\.google\\.com.*",
-".*generativelanguage\\.googleapis\\.com.*",
-".*ggpht\\.com.*",
-".*goo\\.gl.*",
-".*googleadservices\\.com.*",
-".*googleapis\\.com.*",
-".*google-assistant-common\\.googleapis\\.com.*",
-".*google\\.cn.*",
-".*google\\.com\\.hk.*",
-".*googleusercontent\\.com.*",
-".*googlezip\\.net.*",
-".*g\\.page.*",
-".*gstatic\\.com.*",
-".*gvt1\\.com.*",
-".*gvt2\\.com.*",
-".*gvt3\\.com.*",
-".*gvt5\\.com.*",
-".*gvt6\\.com.*",
-".*history\\.google\\.com.*",
-".*labs\\.google.*",
-".*myaccount\\.google\\.com.*",
-".*notebooklm\\.google.*",
-".*notebooklm\\.google\\.com.*",
-".*pkg\\.dev.*",
-".*play\\.google-apis\\.com.*",
-".*play\\.google\\.com.*",
-".*proactivebackend-pa\\.googleapis\\.com.*",
-".*services\\.google\\.com.*",
-".*www\\.google\\.com.*",
-".*xn--ngstr-lra8j\\.com.*",
-".*1e100\\.net.*"
-]'
-
-extract_regex() {
-  local src="$1" expected="$2" fallback="$3"
-  if [[ -s "$src" ]] && jq -e \
-      --argjson n "$expected" \
-      '(.route.rules | length) == 1 and
-       (.route.rules[0].domain_regex | type) == "array" and
-       (.route.rules[0].domain_regex | length) == $n' \
-      "$src" >/dev/null 2>&1; then
-    jq -c '.route.rules[0].domain_regex' "$src"
-  else
-    printf '%s' "$fallback" | jq -c .
-  fi
-}
-
 atomic_apply() {
   local work="$1"
   local stamp backup candidate
@@ -231,15 +135,9 @@ atomic_apply() {
   cp -a "$FRAG_DIR" "$backup/fragments"
   [[ ! -f "${CONF_DIR}/config.json" ]] || cp -a "${CONF_DIR}/config.json" "$backup/config.json"
 
-  # Install the three new fragments and remove only the four legacy WARP fragments.
+  # Only install the WARP endpoint fragment. Existing routing fragments are user-owned
+  # configuration and are deliberately left untouched.
   install -m 600 "${work}/fragments/${ENDPOINT_FILE}" "${FRAG_DIR}/${ENDPOINT_FILE}"
-  install -m 600 "${work}/fragments/${ROUTE_FILE}" "${FRAG_DIR}/${ROUTE_FILE}"
-  install -m 600 "${work}/fragments/${GOOGLE_ROUTE_FILE}" "${FRAG_DIR}/${GOOGLE_ROUTE_FILE}"
-  rm -f \
-    "${FRAG_DIR}/wireguard_endpoints_IPv4.json" \
-    "${FRAG_DIR}/wireguard_endpoints_IPv4_route.json" \
-    "${FRAG_DIR}/wireguard_endpoints_IPv6.json" \
-    "${FRAG_DIR}/wireguard_endpoints_IPv6_route.json"
 
   install -m 600 "$candidate" "${CONF_DIR}/config.json"
   if ! systemctl restart sing-box.service || ! systemctl is-active --quiet sing-box.service; then
@@ -284,23 +182,15 @@ main() {
   jq -e 'type == "array" and length == 3 and all(.[]; type == "number" and . >= 0 and . <= 255)' \
     <<<"$reserved_json" >/dev/null || die "reserved 字段格式异常"
 
-  local app_regex google_regex
-  app_regex="$(extract_regex "${FRAG_DIR}/wireguard_endpoints_IPv4_route.json" 19 "$default_app_regex")"
-  google_regex="$(extract_regex "${FRAG_DIR}/wireguard_endpoints_IPv6_route.json" 54 "$default_google_regex")"
-  [[ "$(jq 'length' <<<"$app_regex")" == 19 ]] || die "第一组分流规则数量不是 19，停止以避免丢失规则"
-  [[ "$(jq 'length' <<<"$google_regex")" == 54 ]] || die "Google 分流规则数量不是 54，停止以避免丢失规则"
-
   local work
   work="$(mktemp -d "${CONF_DIR}/.warp-install.XXXXXX")"
   trap 'rm -rf "${work:-}"' EXIT
 
-  # Build a complete candidate fragment directory, retaining all unrelated mack-a fragments.
+  # Build a candidate using every existing fragment unchanged, replacing only our
+  # dedicated WARP endpoint fragment. No existing routing rules are read or edited.
   mkdir -p "${work}/fragments"
   while IFS= read -r -d '' f; do
-    case "$(basename "$f")" in
-      wireguard_endpoints_IPv4.json|wireguard_endpoints_IPv4_route.json|wireguard_endpoints_IPv6.json|wireguard_endpoints_IPv6_route.json|"$ENDPOINT_FILE"|"$ROUTE_FILE"|"$GOOGLE_ROUTE_FILE")
-        continue ;;
-    esac
+    [[ "$(basename "$f")" == "$ENDPOINT_FILE" ]] && continue
     cp -a "$f" "${work}/fragments/"
   done < <(find "$FRAG_DIR" -maxdepth 1 -type f -name '*.json' -print0)
 
@@ -329,16 +219,10 @@ main() {
       }]
     }' >"${work}/fragments/${ENDPOINT_FILE}"
 
-  jq -n --arg tag "$ENDPOINT_TAG" --argjson regex "$app_regex" \
-    '{route:{rules:[{outbound:$tag,domain_regex:$regex}]}}' \
-    >"${work}/fragments/${ROUTE_FILE}"
-  jq -n --arg tag "$ENDPOINT_TAG" --argjson regex "$google_regex" \
-    '{route:{rules:[{outbound:$tag,domain_regex:$regex}]}}' \
-    >"${work}/fragments/${GOOGLE_ROUTE_FILE}"
 
   chmod 600 "${work}/fragments/"*.json
 
-  log "生成双栈 Endpoint 和两组分流规则"
+  log "生成双栈 Endpoint；现有路由规则保持不变"
   "$SB" merge "${work}/candidate-config.json" \
     -C "${work}/fragments/" -D "${CONF_DIR}/" ||
     die "sing-box merge 失败；现有正式配置未修改"
@@ -347,7 +231,7 @@ main() {
 
   log "候选配置验证通过，开始应用"
   atomic_apply "$work"
-  log "完成。Endpoint：${ENDPOINT_TAG}；IPv4 地址数：$(jq 'length' <<<"$ipv4_json")；IPv6 地址数：$(jq 'length' <<<"$ipv6_json")；分流规则：19 + 54 条"
+  log "完成。Endpoint：${ENDPOINT_TAG}；IPv4 地址数：$(jq 'length' <<<"$ipv4_json")；IPv6 地址数：$(jq 'length' <<<"$ipv6_json")；现有路由规则未修改"
 }
 
 main "$@"
